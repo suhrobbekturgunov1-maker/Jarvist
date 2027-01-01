@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#070403">
+<title>Jarvis</title>
+<script>
+/* ====== SOZLAMALAR: shu yerni o'zingizga moslang ====== */
+const ISMIM = "Xo'jayin";                       // ismingiz
+const SAYTLAR = [                               // "Ish rejimi" saytlari
+  { nomi: "Claude",   url: "https://claude.ai" },
+  { nomi: "YouTube",  url: "https://www.youtube.com" },
+  { nomi: "Telegram", url: "https://t.me/janob_coding" }   // o'z kanalingizni yozing
+];
+/* ====================================================== */
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#070403;color:#fff1e3;font-family:system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#vaqt{position:fixed;top:38%;left:0;right:0;transform:translateY(-50%);text-align:center;font:800 min(28vw,150px)/1 system-ui;text-shadow:0 0 30px #000;opacity:0;transition:opacity .4s;pointer-events:none}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:12px 14px calc(14px + env(safe-area-inset-bottom));text-align:center;background:linear-gradient(transparent,#070403 30%)}
+#siz{color:#c99a7a;min-height:20px;font-size:14px}
+#javob{min-height:48px;margin:6px 0;font-size:17px}
+#tugmalar a{display:inline-block;margin:4px;padding:10px 16px;border:1px solid #ff7a29;border-radius:20px;color:#ff7a29;text-decoration:none}
+form{display:flex;gap:8px;margin-top:8px}
+input{flex:1;min-width:0;background:#1a0f0a;border:1px solid #6b3a1f;border-radius:24px;padding:12px 16px;color:#fff1e3;font-size:16px}
+button{width:48px;height:48px;border-radius:50%;border:0;background:#ff7a29;color:#160a03;font-size:20px}
+#kamera{position:fixed;top:56px;right:10px;width:110px;border-radius:12px;border:1px solid #ff7a29;display:none}
+#yuqori{position:fixed;top:8px;left:8px;right:8px;display:flex;gap:6px;justify-content:center;z-index:2}
+#yuqori button{width:auto;height:auto;padding:9px 12px;border-radius:18px;font-size:13px;background:#1a0f0a;color:#ff7a29;border:1px solid #6b3a1f}
+#yuqori button.on{background:#ff7a29;color:#160a03}
+#kforma{display:none;position:fixed;top:56px;left:10px;right:10px;z-index:3}
+#mik.on{box-shadow:0 0 0 6px #ff7a2955}
+</style>
+</head>
+<body>
+<canvas id="fon"></canvas><canvas id="halqa"></canvas>
+<div id="vaqt"></div>
+<div id="yuqori"><button id="hey">👂 Hey Jarvis</button><button id="kam">📷 Kamera</button><button id="kalit">🔑 AI kalit</button></div>
+<form id="kforma"><input id="kmatn" type="password" placeholder="API kalitni shu yerga qo'ying" autocomplete="off"><button>✓</button></form>
+<video id="kamera" playsinline muted autoplay></video>
+<div id="panel">
+  <div id="siz"></div>
+  <div id="javob">Mikrofonni bosib gapiring yoki yozing</div>
+  <div id="tugmalar"></div>
+  <form id="forma">
+    <button type="button" id="mik" aria-label="Gapirish">🎤</button>
+    <input id="matn" placeholder="Xabar yozing" autocomplete="off">
+    <button aria-label="Yuborish">➤</button>
+  </form>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let gapiryapti = false, eshityapti = false, daraja = 0, mikDaraja = null, vaqtTimer;
+
+/* ---------- Ovozli javob ---------- */
+const sintez = window.speechSynthesis;
+let ovozlar = [];
+if (sintez) { ovozlar = sintez.getVoices(); sintez.onvoiceschanged = () => ovozlar = sintez.getVoices(); }
+const turkcha = s => s.replace(/o[''ʻ‘’]/gi,"ö").replace(/g[''ʻ‘’]/gi,"ğ").replace(/sh/gi,"ş")
+  .replace(/ch/gi,"ç").replace(/j/gi,"c").replace(/x/gi,"h").replace(/q/gi,"k");
+
+/* ---------- Xotira va AI ---------- */
+const ol = (k,d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
+const saqla = (k,v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+let kalit = ol("kalit",""), xotira = ol("xotira",[]), darslar = ol("darslar",{}), tarix = [], ac, manba, navbat = 0, doimiy = false;
+const API = "https://generativelanguage.googleapis.com/v1beta/models/";
+async function gemini(model, tana) {
+  const r = await fetch(API + model + ":generateContent", {method:"POST",
+    headers:{"Content-Type":"application/json","x-goog-api-key":kalit}, body:JSON.stringify(tana)});
+  if (!r.ok) { const x = await r.json().catch(() => ({})); const err = new Error(r.status); err.sabab = x.error?.message || ""; throw err; }
+  return r.json();
+}
+
+function tugadi() { gapiryapti = false; if (doimiy) setTimeout(tingla, 400); }
+function toxtat() { navbat++; if (manba) { manba.onended = null; manba.stop(); manba = null; } if (sintez) sintez.cancel(); gapiryapti = false; }
+function oddiyOvoz(matn) {
+  if (!sintez) return tugadi();
+  const top = t => ovozlar.find(v => v.lang.toLowerCase().startsWith(t));
+  const uz = top("uz"), tr = top("tr");
+  const u = new SpeechSynthesisUtterance(!uz && tr ? turkcha(matn) : matn);
+  const v = uz || tr;
+  if (v) u.voice = v;
+  u.lang = v ? v.lang : "uz-UZ";
+  u.pitch = .7;
+  u.onend = u.onerror = tugadi;
+  sintez.speak(u);
+}
+async function ayt(matn) {
+  $("javob").textContent = matn;
+  toxtat(); const men = navbat;
+  gapiryapti = true;                          // o'z ovozini eshitmasin
+  if (eshityapti) rec.abort();
+  if (!kalit || !ac) return oddiyOvoz(matn);
+  try {
+    const j = await gemini("gemini-3.8-flash-lite-tts", { contents:[{role:"user",parts:[{text:matn}]}],
+      generationConfig:{responseModalities:["AUDIO"], speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Charon"}}}} });
+    const b = Uint8Array.from(atob(j.candidates[0].content.parts[0].inlineData.data), x => x.charCodeAt(0));
+    const buf = await ac.decodeAudioData(b.buffer);
+    if (men !== navbat) return;
+    manba = ac.createBufferSource(); manba.buffer = buf; manba.connect(ac.destination);
+    manba.onended = tugadi; manba.start();
+  } catch (e) { if (men === navbat) oddiyOvoz(matn); }
+}
+
+/* ---------- Saytlarni ochish ---------- */
+function havola(url, nomi) {
+  const a = document.createElement("a");
+  a.href = url; a.target = "_blank"; a.rel = "noopener"; a.textContent = nomi;
+  $("tugmalar").appendChild(a);
+}
+function och(url, nomi) {
+  const w = window.open(url, "_blank");
+  if (w) w.opener = null; else havola(url, nomi + " ni ochish");   // telefon bloklasa, tugma chiqadi
+}
+
+/* ---------- Buyruqlar ---------- */
+const SAYT = {
+  youtube:  ["https://www.youtube.com", "https://www.youtube.com/results?search_query="],
+  google:   ["https://www.google.com",  "https://www.google.com/search?q="],
+  telegram: ["https://web.telegram.org"],
+  claude:   ["https://claude.ai"]
+};
+function buyruq(asl) {
+  $("siz").textContent = "Siz: " + asl;
+  $("tugmalar").innerHTML = "";
+  $("vaqt").style.opacity = 0;
+  const s = asl.toLowerCase().replace(/[ʻ‘’`ʼ]/g,"'").replace(/[?!.,]/g,"").trim()
+    .replace(/yutub|you tube|ютуб/g,"youtube").replace(/гугл|gugl/g,"google");
+
+  const dars = asl.trim().match(/^o['ʻ‘’`ʼ]?rgan:?\s+(.+?)\s*=\s*(\S+)$/i);
+  if (dars) {
+    const url = /^https:\/\//i.test(dars[2]) ? dars[2] : "https://" + dars[2].replace(/^\w+:\/*/,"");
+    darslar[dars[1].toLowerCase()] = url; saqla("darslar", darslar);
+    return ayt("O'rgandim. Endi " + dars[1] + " desangiz, ochaman.");
+  }
+  if (Object.hasOwn(darslar, s)) { ayt("Ochyapman"); return och(darslar[s], s); }
+  if (/nimalarni bilasan/.test(s)) return ayt(xotira.length ? "Bilganlarim: " + xotira.join("; ") : "Siz haqingizda hech narsa saqlamaganman.");
+  if (/ish rejim/.test(s)) {
+    ayt("Ish rejimi yoqildi");
+    SAYTLAR.forEach(x => och(x.url, x.nomi));
+    return;
+  }
+  const nom = Object.keys(SAYT).find(k => s.includes(k));
+  if (/qidir|izla/.test(s)) {
+    const joy = nom && SAYT[nom][1] ? nom : "google";
+    const soz = s.replace(new RegExp("(" + joy + ")('?(dan|da))?","g"),"")
+      .replace(/\b(qidirib ber|qidiring|qidir|izlab ber|izla)\b/g,"").trim();
+    if (!soz) return ayt("Nimani qidiray?");
+    ayt(soz + " qidirilmoqda");
+    return och(SAYT[joy][1] + encodeURIComponent(soz), "Natijani");
+  }
+  if (nom && /\boch/.test(s)) { ayt(nom + " ochilmoqda"); return och(SAYT[nom][0], nom); }
+  if (/xotirani (o'chir|tozala)/.test(s)) { xotira = []; darslar = {}; tarix = []; saqla("xotira",[]); saqla("darslar",{}); return ayt("Xotira tozalandi. Endi tanishmagandekmiz."); }
+  if (/soat nech|vaqt nech/.test(s)) {
+    const d = new Date(), h = d.getHours(), m = String(d.getMinutes()).padStart(2,"0");
+    ayt(`Hozir soat ${h}, ${d.getMinutes()} daqiqa`);
+    $("vaqt").textContent = h + ":" + m; $("vaqt").style.opacity = 1;
+    clearTimeout(vaqtTimer); vaqtTimer = setTimeout(() => $("vaqt").style.opacity = 0, 8000);
+    return;
+  }
+  if (/^(salom|assalomu alaykum)( jarvis)?$/.test(s)) return ayt(`Salom, ${ISMIM}! Sizga qanday yordam bera olaman?`);
+  suhbat(asl);
+}
+const ILOVA = { instagram:"https://www.instagram.com", whatsapp:"https://wa.me/", xarita:"https://maps.google.com",
+  tiktok:"https://www.tiktok.com", facebook:"https://www.facebook.com", gmail:"https://mail.google.com" };
+Object.entries(ILOVA).forEach(([k,v]) => SAYT[k] = [v]);
+
+function sora(fakt) {
+  $("tugmalar").innerHTML = "";
+  const p = document.createElement("div"); p.textContent = "Eslab qolaymi: " + fakt; $("tugmalar").appendChild(p);
+  [["Ha", true], ["Yo'q", false]].forEach(([nom, ha]) => {
+    const a = document.createElement("a"); a.href = "#"; a.textContent = nom;
+    a.onclick = e => { e.preventDefault(); if (ha) { xotira = [...xotira, fakt].slice(-50); saqla("xotira", xotira); } $("tugmalar").innerHTML = ""; };
+    $("tugmalar").appendChild(a);
+  });
+}
+async function suhbat(savol) {
+  if (!kalit) return ayt("Erkin suhbat uchun yuqoridagi AI kalit tugmasini bosing.");
+  $("javob").textContent = "O'ylayapman...";
+  const parts = [{text:savol}], v = $("kamera");
+  if (v.srcObject && v.videoWidth && /qara|ko'r|rasm|kamera|bu nima|bu kim/i.test(savol.replace(/[ʻ‘’`ʼ]/g,"'"))) {
+    const k = document.createElement("canvas"); k.width = 640; k.height = 640*v.videoHeight/v.videoWidth;
+    k.getContext("2d").drawImage(v,0,0,k.width,k.height);
+    parts.push({inlineData:{mimeType:"image/jpeg", data:k.toDataURL("image/jpeg",.7).split(",")[1]}});
+  }
+  try {
+    const j = await gemini("gemini-flash-latest", {
+      systemInstruction:{parts:[{text:`Sen Jarvissan: aqlli, sodiq, nozik hazilkash yordamchi. Faqat o'zbekcha, 1-3 qisqa gapda javob ber. Zerikarli bo'lma, lekin o'rinsiz joyda hazil qilma. Foydalanuvchi: ${ISMIM}. U haqida bilganlaring: ${xotira.join("; ")||"hali hech narsa"}. Rasm kelsa, u kamera ko'rinishi. JSON qaytar: {"javob":"...","eslab":"foydalanuvchi o'zi aytgan, keyin ham asqotadigan yangi ma'lumot yoki bo'sh"}. Parol, karta raqami kabi maxfiy narsalarni eslab qolma.`}]},
+      contents:[...tarix, {role:"user",parts}],
+      generationConfig:{responseMimeType:"application/json"} });
+    const o = JSON.parse(j.candidates[0].content.parts.filter(p => p.text && !p.thought).map(p => p.text).join(""));
+    tarix = [...tarix, {role:"user",parts:[{text:savol}]}, {role:"model",parts:[{text:o.javob}]}].slice(-12);
+    ayt(o.javob);
+    if (o.eslab) sora(o.eslab);
+  } catch (e) {
+    ayt(e.message === "429" ? "Bepul limit tugadi, birozdan keyin urinib ko'ring." : "AI bilan bog'lana olmadim. Internet va kalitni tekshiring.");
+    $("siz").textContent = "Xato kodi: " + e.message + " " + (e.sabab || "").slice(0,200);
+  }
+}
+$("forma").onsubmit = e => {
+  e.preventDefault(); ac = ac || new AudioContext(); ac.resume();
+  const t = $("matn").value.trim();
+  if (t) { $("matn").value = ""; buyruq(t); }
+};
+
+/* ---------- Eshitish ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec;
+if (SR) {
+  rec = new SR();
+  rec.lang = "uz-UZ"; rec.interimResults = true;
+  rec.onstart = () => { eshityapti = true; $("mik").classList.add("on"); $("javob").textContent = "Eshityapman..."; };
+  rec.onresult = e => {
+    const r = e.results[e.results.length - 1];
+    daraja = 1;
+    $("siz").textContent = "Siz: " + r[0].transcript;
+    if (r.isFinal) eshitdim(r[0].transcript);
+  };
+  rec.onerror = e => {
+    if (e.error === "aborted") return;
+    $("javob").textContent = ({"not-allowed":"Mikrofonga ruxsat bering","no-speech":"Hech narsa eshitilmadi",
+      "network":"Internetni tekshiring","language-not-supported":"Bu telefon o'zbekcha tanimaydi"})[e.error] || "Xato: " + e.error;
+  };
+  rec.onend = () => { eshityapti = false; $("mik").classList.remove("on"); if (doimiy && !gapiryapti) setTimeout(tingla, 400); };
+}
+const ISMI = /(hey |hei |ey )?(jarvis|djarvis|jarves|charvis|jervis|жарвис)/i;
+let kutish = 0;
+function eshitdim(t) {
+  if (!doimiy) return buyruq(t);
+  if (ISMI.test(t)) {
+    const qolgan = t.replace(ISMI,"").replace(/^[\s,.!]+/,"").trim();
+    kutish = Date.now() + 10000;
+    return qolgan ? buyruq(qolgan) : ayt("Labbay!");
+  }
+  if (Date.now() < kutish) { kutish = 0; buyruq(t); }
+}
+function tingla() {
+  if (!SR || eshityapti || gapiryapti || document.hidden) return;
+  try { rec.start(); eshityapti = true; $("mik").classList.add("on"); } catch (e) {}
+}
+function ovozniOch() { ac = ac || new AudioContext(); ac.resume(); }
+$("hey").onclick = async () => {
+  if (!SR) return $("javob").textContent = "Bu brauzer ovozni tanimaydi. Chrome'da oching.";
+  ovozniOch(); doimiy = !doimiy; $("hey").classList.toggle("on", doimiy);
+  if (!doimiy) return rec.abort();
+  $("javob").textContent = "\"Hey Jarvis\" deng";
+  tingla();
+  try { await navigator.wakeLock.request("screen"); } catch (e) {}
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && doimiy) tingla(); });
+$("kam").onclick = async () => {
+  const v = $("kamera");
+  if (v.srcObject) { v.srcObject.getTracks().forEach(t => t.stop()); v.srcObject = null; v.style.display = "none"; return $("kam").classList.remove("on"); }
+  try {
+    v.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});
+    v.style.display = "block"; $("kam").classList.add("on");
+  } catch (e) { $("javob").textContent = "Kameraga ruxsat bering"; }
+};
+$("kalit").onclick = () => {
+  const f = $("kforma");
+  f.style.display = f.style.display === "flex" ? "none" : "flex";
+};
+$("kforma").onsubmit = e => {
+  e.preventDefault();
+  kalit = $("kmatn").value.trim(); saqla("kalit", kalit);
+  $("kmatn").value = ""; $("kforma").style.display = "none";
+  try { ovozniOch(); } catch (x) {}
+  ayt(kalit ? "Kalit saqlandi. Miyam ulandi." : "Kalit o'chirildi.");
+};
+$("mik").onclick = () => {
+  if (!SR) return $("javob").textContent = "Ovozni tanish ishlamaydi. Chrome'da oching yoki yozing.";
+  if (eshityapti) return rec.stop();
+  ovozniOch(); toxtat();
+  try { rec.start(); eshityapti = true; $("mik").classList.add("on"); kompyuterMik(); }
+  catch (e) { rec.abort(); $("javob").textContent = "Yana bir marta bosing"; }
+};
+/* Telefonda mikrofonni ikki joy birdan ishlata olmaydi, shuning uchun
+   haqiqiy ovoz balandligi faqat kompyuterda o'lchanadi. */
+async function kompyuterMik() {
+  if (mikDaraja || /Android|iPhone|iPad/i.test(navigator.userAgent)) return;
+  try {
+    const oqim = await navigator.mediaDevices.getUserMedia({audio:true});
+    const ac = new AudioContext(), an = ac.createAnalyser(), buf = new Uint8Array(128);
+    ac.createMediaStreamSource(oqim).connect(an);
+    mikDaraja = () => { an.getByteFrequencyData(buf); return buf.reduce((a,b)=>a+b,0)/buf.length/90; };
+  } catch (e) {}
+}
+
+/* ---------- Shar va halqalar ---------- */
+const markazY = () => innerHeight * 0.38;
+let renderer, sahna, kamera, shar, uni;
+if (window.THREE) try {
+  renderer = new THREE.WebGLRenderer({canvas:$("fon"), antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  sahna = new THREE.Scene(); kamera = new THREE.PerspectiveCamera(45,1,.1,100); kamera.position.z = 6;
+  const N = 15000, p = new Float32Array(N*3);
+  for (let i=0;i<N;i++) {
+    const y = 1-2*(i+.5)/N, r = Math.sqrt(1-y*y), a = i*2.399963;
+    p.set([r*Math.cos(a), y, r*Math.sin(a)], i*3);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(p,3));
+  uni = { t:{value:0}, kuch:{value:0}, px:{value:renderer.getPixelRatio()} };
+  shar = new THREE.Points(g, new THREE.ShaderMaterial({
+    uniforms:uni, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
+    vertexShader:`uniform float t,kuch,px; varying float v;
+      void main(){ vec3 n=position;
+        float w=sin(n.x*4.+t*1.3)*sin(n.y*5.-t)*sin(n.z*4.+t*.8);
+        v=w; float r=1.45*(1.+.035*sin(t*1.5)+w*(.1+kuch*.25)+kuch*.06);
+        vec4 m=modelViewMatrix*vec4(n*r,1.);
+        gl_PointSize=px*(11./-m.z); gl_Position=projectionMatrix*m; }`,
+    fragmentShader:`varying float v;
+      void main(){ if(length(gl_PointCoord-.5)>.5) discard;
+        gl_FragColor=vec4(mix(vec3(1.,.36,.05),vec3(1.,.78,.35),clamp(v*2.,0.,1.)),.75); }`
+  }));
+  sahna.add(shar);
+} catch (e) { renderer = null; }
+
+const hc = $("halqa"), c = hc.getContext("2d");
+function olcham() {
+  const W = innerWidth, H = innerHeight, d = Math.min(devicePixelRatio,2);
+  hc.width = W*d; hc.height = H*d; c.setTransform(d,0,0,d,0,0);
+  if (renderer) {
+    renderer.setSize(W,H,false); kamera.aspect = W/H;
+    kamera.position.z = Math.max(6, 4.9*H/W);                 // tor ekranga sig'sin
+    kamera.setViewOffset(W,H,0,H/2-markazY(),W,H);
+    kamera.updateProjectionMatrix();
+  }
+}
+addEventListener("resize", olcham); olcham();
+
+let kuch = 0;
+function kadr(ms) {
+  const t = ms/1000, W = innerWidth, H = innerHeight;
+  daraja *= .94;
+  const mik = eshityapti ? (mikDaraja ? mikDaraja() : daraja) : 0;
+  const nishon = gapiryapti ? .5+.5*Math.sin(t*11) : Math.min(mik,1);
+  kuch += (nishon-kuch)*.2;
+  if (renderer) { uni.t.value = t; uni.kuch.value = kuch; shar.rotation.y = t*.15; renderer.render(sahna,kamera); }
+
+  c.clearRect(0,0,W,H);
+  const x = W/2, y = markazY(), R = Math.min(W*.4, H*.27);
+  c.strokeStyle = "#ff7a29";
+  [[1,.25,1.6,2],[1.08,-.18,2.4,1],[.92,.4,.7,4]].forEach(([k,v,uz,q]) => {
+    c.lineWidth = q; c.globalAlpha = .7;
+    for (const b of [0, Math.PI]) { c.beginPath(); c.arc(x,y,R*k,t*v+b,t*v+b+uz); c.stroke(); }
+  });
+  c.lineWidth = 2;
+  for (let i=0;i<72;i++) {
+    const a = i/72*Math.PI*2 + t*.05, r = R*1.13;
+    const uz = 4 + kuch*28*Math.abs(Math.sin(i*1.7+t*9));
+    c.globalAlpha = .35 + kuch*.6;
+    c.beginPath(); c.moveTo(x+Math.cos(a)*r, y+Math.sin(a)*r);
+    c.lineTo(x+Math.cos(a)*(r+uz), y+Math.sin(a)*(r+uz)); c.stroke();
+  }
+  requestAnimationFrame(kadr);
+}
+requestAnimationFrame(kadr);
+</script>
+</body>
+</html>
